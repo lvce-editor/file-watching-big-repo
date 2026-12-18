@@ -110,7 +110,8 @@ jobs:
 
   deploy:
     name: Deploy Pages
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Deploy a partial matrix too: the page lists editors that failed.
+    if: ${{ !cancelled() && needs.report.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
     needs: report
     runs-on: ubuntu-26.04
     permissions:

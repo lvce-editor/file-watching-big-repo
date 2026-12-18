@@ -87,6 +87,13 @@ editor reaches its workbench:
 - Default exclusions differ: VS Code does not watch `node_modules/*/**` or
   `.git/objects`, and other editors have their own defaults. That is
   intentional; it is what users get.
+- Editors watch different things. Most watch every directory in the
+  repository recursively; others only watch folders that are visible in the
+  explorer. Each inotify watch is attributed to an area (`root`, `src`,
+  `node_modules`, `.git`, `outside-repo`) so the report shows which strategy an
+  editor uses. An editor with few watches does less work per storm, but may also
+  not notice changes in collapsed folders, so read its CPU numbers with that
+  in mind.
 - Being quiet is not the same as being correct. This benchmark does not yet
   check that the explorer or source-control view shows the new state, or how
   long that takes to appear.

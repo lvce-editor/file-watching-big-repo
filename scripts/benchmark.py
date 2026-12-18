@@ -16,7 +16,7 @@ import time
 import uuid
 
 import fixture
-from metrics import ProcessSet, Sampler, watch_counts
+from metrics import ProcessSet, Sampler, directory_areas, watch_counts
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / "config/editors.lock.json"
@@ -316,6 +316,7 @@ def trial(editor: dict, repo: Path, ready_timeout: float, settle_seconds: float,
                                                                initial_timeout)
             initial_end = quiet if quiet is not None else sampler.samples[-1].t
             members = sampler.members()
+            areas = directory_areas(repo)
             initial = {
                 "readiness": readiness,
                 "readyMs": (ready_at - launched) * 1000,
@@ -324,18 +325,21 @@ def trial(editor: dict, repo: Path, ready_timeout: float, settle_seconds: float,
                 "cpuMs": sampler.cpu_between(launched, initial_end),
                 "pssKiB": sampler.peak_pss_between(initial_end - 2, sampler.samples[-1].t),
                 "processes": len(members),
-                **watch_counts(members),
+                **watch_counts(members, areas=areas),
             }
             storms = [measure_storm(sampler, repo, storm, baseline_seconds, quiet_window, storm_timeout)
                       for storm in STORMS]
-            if process.poll() is not None:
-                raise RuntimeError(f"editor exited during the trial ({process.returncode})")
+            # Some launchers (e.g. Sublime Text) hand off to a detached process and
+            # exit; the trial is valid as long as a marked editor process survives.
             final_members = sampler.members()
+            if not final_members:
+                raise RuntimeError(f"editor exited during the trial ({process.returncode})")
             return {
                 "valid": True,
                 "initial": initial,
                 "storms": storms,
-                "final": {"processes": len(final_members), **watch_counts(final_members)},
+                "final": {"processes": len(final_members), **watch_counts(final_members, areas=directory_areas(repo))},
+                "rootExitCode": process.poll(),
                 "samples": [[round(s.t - launched, 3), round(s.cpu_ms, 1), s.pss_kib, s.processes]
                             for s in sampler.samples],
             }

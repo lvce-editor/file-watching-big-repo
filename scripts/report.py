@@ -85,6 +85,7 @@ def summarize(item: dict) -> dict:
         "initialTimedOut": sum(t["initial"]["timedOut"] for t in trials),
         "inotifyWatches": median(t["initial"]["inotifyWatches"] for t in trials),
         "fanotifyMarks": median(t["initial"]["fanotifyMarks"] for t in trials),
+        "watchesByArea": trials[-1]["initial"].get("inotifyWatchesByArea", {}),
         "pssMiB": median((t["initial"]["pssKiB"] or 0) / 1024 or None for t in trials),
         "storms": {},
     }
@@ -164,7 +165,7 @@ def build_report(measured: list[dict], failed: list[dict], output: Path, run_url
     ]
 
     head = ("<tr><th>Editor</th><th>Version</th><th>Valid trials</th><th>Ready</th><th>Settled</th>"
-            "<th>Initial CPU</th><th>inotify watches</th><th>fanotify marks</th><th>PSS</th>"
+            "<th>Initial CPU</th><th>inotify watches</th><th>Watches by area</th><th>fanotify marks</th><th>PSS</th>"
             + "".join(f"<th>{sid}: excess CPU / settle / git wall / peak PSS</th>" for sid in STORM_IDS)
             + "<th>Raw</th></tr>")
     rows = []
@@ -175,6 +176,7 @@ def build_report(measured: list[dict], failed: list[dict], output: Path, run_url
                  f"<td>{fmt(s['readyMs'], 1, 1000, ' s')}{flags}</td>",
                  f"<td>{fmt(s['settledMs'], 1, 1000, ' s')}{' ⚠ timed out' if s['initialTimedOut'] else ''}</td>",
                  f"<td>{fmt(s['initialCpuMs'], 1, 1000, ' s')}</td>", f"<td>{fmt(s['inotifyWatches'])}</td>",
+                 "<td>" + ("<br>".join(f"{html.escape(k)}: {v:,}" for k, v in s["watchesByArea"].items()) or "–") + "</td>",
                  f"<td>{fmt(s['fanotifyMarks'])}</td>", f"<td>{fmt(s['pssMiB'], 0, 1, ' MiB')}</td>"]
         for sid in STORM_IDS:
             st = s["storms"][sid]
@@ -212,6 +214,10 @@ table{{border-collapse:collapse;background:var(--surface);font-size:14px}}th,td{
 </style></head><body><main>
 <h1>File watching in a big repo</h1>
 <p>Run: <a href="{html.escape(run_url, quote=True)}">GitHub Actions</a> · commit <code>{html.escape(commit)}</code></p>
+<p class="note"><strong>Read the watch counts before the CPU charts.</strong> Editors watch different
+things: some watch every directory in the repository recursively, others only the folders visible in the explorer.
+An editor that watches less does less work per storm but may also notice less (for example a change inside a
+collapsed folder). The "Watches by area" column shows where each editor's inotify watches point.</p>
 <p class="note">Each editor opens the same generated git repository with a fresh profile on its own GitHub-hosted runner
 (Linux x86-64, Xvfb). Change storms are applied from outside the editor. <strong>Excess CPU</strong> is CPU time used by
 the editor's processes from the start of a storm until they go quiet again, minus the editor's own idle rate measured

@@ -107,13 +107,43 @@ def pss_kib(pids, proc: Path = Path("/proc")) -> int:
     return total
 
 
-def watch_counts(pids, proc: Path = Path("/proc")) -> dict:
+def directory_areas(repo: Path) -> dict[tuple[int, int], str]:
+    """Map (device, inode) of every directory in the repository to its area:
+    the repository root, ``.git``, ``node_modules`` or another top-level folder."""
+    areas = {}
+    for current, dirs, _ in os.walk(repo):
+        path = Path(current)
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        relative = path.relative_to(repo).parts
+        area = "root" if not relative else relative[0] if relative[0] in (".git", "node_modules") else "src" if relative[0] == "src" else "other-in-repo"
+        areas[(info.st_dev, info.st_ino)] = area
+    return areas
+
+
+def _watch_inode(line: str) -> tuple[int, int] | None:
+    fields = dict(part.split(":", 1) for part in line.split()[1:] if ":" in part)
+    try:
+        sdev = int(fields["sdev"], 16)
+        # The kernel prints the superblock device as (major << 20) | minor.
+        device = os.makedev(sdev >> 20, sdev & 0xFFFFF)
+        return device, int(fields["ino"], 16)
+    except (KeyError, ValueError):
+        return None
+
+
+def watch_counts(pids, proc: Path = Path("/proc"), areas: dict | None = None) -> dict:
     """Count inotify watches and fanotify marks held by the given processes.
 
     Each (pid, fd) pair is counted once; an inotify instance shared between
     processes by fork would be counted once per holder (rare for editors).
+    With ``areas`` each inotify watch is also attributed to a repository area
+    (``outside-repo`` covers profile, config and system directories).
     """
     inotify = fanotify = instances = 0
+    by_area: dict[str, int] = {}
     for pid in pids:
         fd_dir = proc / str(pid) / "fd"
         try:
@@ -132,9 +162,19 @@ def watch_counts(pids, proc: Path = Path("/proc")) -> dict:
             except VANISHED:
                 continue
             instances += 1
-            inotify += sum(1 for line in info if line.startswith("inotify wd:"))
-            fanotify += sum(1 for line in info if line.startswith("fanotify "))
-    return {"inotifyWatches": inotify, "fanotifyMarks": fanotify, "watcherInstances": instances}
+            for line in info:
+                if line.startswith("inotify wd:"):
+                    inotify += 1
+                    if areas is not None:
+                        key = _watch_inode(line)
+                        area = areas.get(key, "outside-repo") if key else "unknown"
+                        by_area[area] = by_area.get(area, 0) + 1
+                elif line.startswith("fanotify "):
+                    fanotify += 1
+    result = {"inotifyWatches": inotify, "fanotifyMarks": fanotify, "watcherInstances": instances}
+    if areas is not None:
+        result["inotifyWatchesByArea"] = dict(sorted(by_area.items()))
+    return result
 
 
 @dataclass

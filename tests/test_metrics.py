@@ -83,7 +83,7 @@ class WatchCountTest(unittest.TestCase):
         except (OSError, AttributeError):
             self.skipTest("no libc inotify")
         with tempfile.TemporaryDirectory() as directory:
-            for name in ("a", "b", "c"):
+            for name in ("a", "node_modules", "c"):
                 (Path(directory) / name).mkdir()
             script = (
                 "import ctypes,sys,time\n"
@@ -92,12 +92,15 @@ class WatchCountTest(unittest.TestCase):
                 "[libc.inotify_add_watch(fd, p.encode(), 0x100) for p in sys.argv[1:]]\n"
                 "print('ready',flush=True); time.sleep(30)\n"
             )
-            paths = [str(Path(directory) / n) for n in ("a", "b", "c")]
+            paths = [str(Path(directory) / n) for n in ("a", "node_modules", "c")]
             child = subprocess.Popen([sys.executable, "-c", script, *paths], stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(child.stdout.readline().strip(), "ready")
-                counts = watch_counts([child.pid])
+                from metrics import directory_areas
+                root = Path(directory)
+                counts = watch_counts([child.pid], areas=directory_areas(root))
                 self.assertEqual(counts["inotifyWatches"], 3)
+                self.assertEqual(counts["inotifyWatchesByArea"], {"node_modules": 1, "other-in-repo": 2})
                 self.assertEqual(counts["watcherInstances"], 1)
             finally:
                 child.kill()
