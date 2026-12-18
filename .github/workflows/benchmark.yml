@@ -1,0 +1,125 @@
+name: File watching benchmark
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: file-watching-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m unittest discover -s tests
+
+  benchmark:
+    name: Benchmark (${{ matrix.editor }})
+    needs: unit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        editor: [lvce, vscode, cursor, zed, theia, rscode, sublime, lapce, idea, atom]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 curl xz-utils xvfb xauth xdotool openbox git \
+            libgtk-3-0 libnss3 libgbm1 libxss1 libxtst6 libxkbcommon-x11-0 \
+            libxkbfile1 libsecret-1-0 mesa-utils mesa-vulkan-drivers libvulkan1 \
+            libasound2t64 fonts-dejavu-core libwebkit2gtk-4.1-0
+      - name: Cache key for the editor archive
+        id: archive
+        env:
+          EDITOR: ${{ matrix.editor }}
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, os
+          from pathlib import Path
+          entries = json.loads(Path('config/editors.lock.json').read_text())
+          entry = next(item for item in entries if item['id'] == os.environ['EDITOR'])
+          digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f"path=.tmp/apps/{entry['archive']}", file=output)
+              print(f"key=fwbench-{entry['id']}-{digest}", file=output)
+          PYTHON
+      - uses: actions/cache/restore@v4
+        id: archive-cache
+        with:
+          path: ${{ steps.archive.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.archive.outputs.key }}
+      - name: Download checksum-pinned editor
+        run: python3 scripts/install.py --editors "${{ matrix.editor }}"
+      - name: Save verified archive
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.archive.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.archive.outputs.key }}
+      - name: Generate the big repository
+        run: |
+          cat /proc/sys/fs/inotify/max_user_watches /proc/sys/fs/inotify/max_user_instances
+          time python3 scripts/fixture.py
+      - name: Measure
+        run: |
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            bash scripts/run.sh --editor "${{ matrix.editor }}" --repeats 1
+          else
+            bash scripts/run.sh --editor "${{ matrix.editor }}" --repeats 3
+          fi
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: file-watching-${{ matrix.editor }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 90
+
+  report:
+    name: Report
+    needs: benchmark
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: file-watching-*
+          path: results/editors
+      - name: Build report
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/report.py --run-url "$RUN_URL" --commit "${{ github.sha }}"
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: .tmp/pages
+
+  deploy:
+    name: Deploy Pages
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: report
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - uses: actions/deploy-pages@v4
+        id: deployment
